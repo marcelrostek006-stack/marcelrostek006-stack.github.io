@@ -1,175 +1,174 @@
 <!DOCTYPE html>
 <html lang="pl">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Marcel Rostek</title>
-    <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-
-        body {
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            min-height: 100vh;
-            background-color: #f4f4f9;
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            color: #333;
-        }
-
-        .container {
-            text-align: center;
-            padding: 40px;
-            background: #ffffff;
-            border-radius: 16px;
-            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.1);
-            min-width: 420px;
-        }
-
-        h1 {
-            font-size: 2.8rem;
-            margin-bottom: 20px;
-            color: #1a1a1a;
-            letter-spacing: 2px;
-        }
-
-        .clock-label {
-            font-size: 0.85rem;
-            text-transform: uppercase;
-            letter-spacing: 1px;
-            color: #666;
-            margin-bottom: 5px;
-        }
-
-        .clock {
-            font-size: 3.5rem;
-            font-weight: bold;
-            color: #007bff;
-            margin-bottom: 20px;
-        }
-
-        .status-box {
-            margin-bottom: 20px;
-            padding: 15px;
-            border-radius: 10px;
-            background-color: #f0f4f8;
-            font-size: 0.95rem;
-            text-align: left;
-        }
-
-        .status {
-            font-weight: bold;
-            color: #28a745;
-        }
-
-        .info-row {
-            margin-top: 6px;
-            color: #444;
-        }
-
-        .info-row span {
-            font-weight: bold;
-            color: #007bff;
-        }
-    </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Namiar na satelitę</title>
+<script src="https://cdn.jsdelivr.net/npm/satellite.js@5.0.0/dist/satellite.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<style>
+:root{--bg:#07152b;--line:#3a5a8a;--txt:#e8f1ff;--dim:#93abd0;--hit:#ffc857}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:480px;padding:16px;background:var(--bg);color:var(--txt);font:16px/1.5 system-ui,sans-serif}
+h1{font-size:1.5rem;margin:0 0 8px}
+button,select,input{font:inherit;padding:12px;border-radius:8px;border:1px solid var(--line);background:#102444;color:var(--txt);width:100%;margin:4px 0}
+button{cursor:pointer}
+canvas{display:block;width:100%;aspect-ratio:1;margin:8px 0}
+#info{color:var(--dim);min-height:3em}
+#radio{display:none;border-top:2px solid var(--hit);padding-top:8px}
+#log{max-height:200px;overflow:auto}
+#log p{margin:4px 0}
+</style>
 </head>
 <body>
+<h1>Namiar na satelitę</h1>
+<button id="start">Włącz czujniki i lokalizację</button>
+<select id="sel" aria-label="Satelita"></select>
+<canvas id="c" width="600" height="600" aria-label="Celownik"></canvas>
+<div id="info">Naciśnij przycisk, potem wyceluj tył telefonu w niebo.</div>
+<button id="test">Tryb testowy: udawaj, że trafiłem</button>
+<section id="radio">
+  <strong>Łącze „przez satelitę”</strong>
+  <input id="nick" placeholder="Twój pseudonim" maxlength="20">
+  <input id="room" placeholder="Tajny kod kanału (taki sam u kolegi)" maxlength="60">
+  <button id="join">Połącz</button>
+  <div id="state">Niepołączono.</div>
+  <div id="log" aria-live="polite"></div>
+  <input id="msg" placeholder="Napisz do kolegi">
+  <button id="send">Wyślij</button>
+</section>
+<script>
+const $=id=>document.getElementById(id), D=Math.PI/180;
+let sats=[], me=null, ori=null, test=false, lockedAt=0;
 
-    <div class="container">
-        <h1>MARCEL ROSTEK</h1>
-        <div class="clock-label">Aktualna godzina</div>
-        <div class="clock" id="time">00:00:00</div>
+async function load(){
+  let data, saved;
+  try{saved=JSON.parse(localStorage.getItem('sats'))}catch(e){}
+  if(saved && Date.now()-saved.t<7200000) data=saved.d;
+  else try{
+    const r=await fetch('https://celestrak.org/NORAD/elements/gp.php?GROUP=visual&FORMAT=json');
+    if(!r.ok) throw 0;
+    data=await r.json();
+    try{localStorage.setItem('sats',JSON.stringify({t:Date.now(),d:data}))}catch(e){}
+  }catch(e){data=saved&&saved.d}
+  if(!data){$('info').textContent='Nie udało się pobrać satelitów. Spróbuj później.';return}
+  sats=data.map(o=>({name:o.OBJECT_NAME,rec:satellite.json2satrec(o)}));
+  list();
+}
 
-        <div class="status-box">
-            <div>Status: <span class="status">Na stronie</span></div>
-            <div class="info-row">Wejście: <span id="current-entry-time">--:--:--</span></div>
-            <div class="info-row">Czas trwania obecnej wizyty: <span id="current-session-duration">00g 00m 00s</span></div>
-            
-            <div style="margin-top: 12px; border-top: 1px solid #cbd5e1; padding-top: 10px;">
-                <div class="info-row" style="color: #1e293b; font-weight: bold; margin-bottom: 4px;">Ostatnia zakończona wizyta:</div>
-                <div class="info-row">Od: <span id="last-entry">--:--:--</span> do: <span id="last-exit">--:--:--</span></div>
-                <div class="info-row">Trwała: <span id="last-duration">Brak poprzednich wizyt</span></div>
-            </div>
+function look(s,min=0){
+  const now=new Date(Date.now()+min*60000), pv=satellite.propagate(s.rec,now);
+  if(!pv||!pv.position) return null;
+  const ecf=satellite.eciToEcf(pv.position,satellite.gstime(now));
+  const a=satellite.ecfToLookAngles(me,ecf);
+  return {az:a.azimuth,el:a.elevation,km:a.rangeSat};
+}
 
-            <div class="info-row" style="margin-top: 12px; border-top: 1px solid #cbd5e1; padding-top: 10px;">
-                Łącznie spędzony czas (wszystkie wizyty): <span id="total-time">00g 00m 00s</span>
-            </div>
-        </div>
-    </div>
+// lista tylko tych, które są teraz nad horyzontem, od najwyższego
+function list(){
+  if(!sats.length) return;
+  const old=$('sel').value;
+  const up=sats.map((s,i)=>({i,s,l:me&&look(s)})).filter(x=>!me||(x.l&&x.l.el>10*D));
+  if(me) up.sort((a,b)=>b.l.el-a.l.el);
+  $('sel').innerHTML='';
+  up.forEach(x=>$('sel').add(new Option(x.s.name+(x.l?' ('+Math.round(x.l.el/D)+'° nad horyzontem)':''),x.i)));
+  if(up.some(x=>x.i==old)) $('sel').value=old;
+}
 
-    <script>
-        // Główny zegar strony
-        function updateClock() {
-            const now = new Date();
-            document.getElementById('time').textContent = now.toTimeString().split(' ')[0];
-        }
-        setInterval(updateClock, 1000);
-        updateClock();
+function onOri(e){
+  if(e.alpha==null) return;
+  let alpha=e.alpha;
+  if(e.webkitCompassHeading!=null) alpha=360-e.webkitCompassHeading;
+  else if(!e.absolute) return;
+  ori={a:alpha*D,b:e.beta*D,g:e.gamma*D};
+}
 
-        // Funkcja do ładnego formatowania sekund na godziny, minuty, sekundy
-        function formatHMS(totalSec) {
-            const h = Math.floor(totalSec / 3600);
-            const m = Math.floor((totalSec % 3600) / 60);
-            const s = totalSec % 60;
-            return `${String(h).padStart(2, '0')}g ${String(m).padStart(2, '0')}m ${String(s).padStart(2, '0')}s`;
-        }
+$('start').onclick=async()=>{
+  try{
+    if(window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission)
+      await DeviceOrientationEvent.requestPermission();
+  }catch(e){}
+  addEventListener('deviceorientationabsolute',onOri);
+  addEventListener('deviceorientation',onOri);
+  navigator.geolocation.getCurrentPosition(p=>{
+    me={latitude:p.coords.latitude*D,longitude:p.coords.longitude*D,height:(p.coords.altitude||0)/1000};
+    list();
+    $('start').textContent='Lokalizacja włączona';
+  },()=>$('info').textContent='Brak lokalizacji. Zezwól na nią w ustawieniach przeglądarki.');
+};
 
-        const nowSec = Math.floor(Date.now() / 1000);
-        const nowDate = new Date();
-        const nowTimeString = nowDate.toTimeString().split(' ')[0];
+const ctx=$('c').getContext('2d');
+function ring(x,y,r,col,fill){ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.lineWidth=3;ctx.strokeStyle=ctx.fillStyle=col;fill?ctx.fill():ctx.stroke()}
 
-        // Odczyt z pamięci przeglądarki poprzedniej sesji (jeśli istnieje)
-        let lastEntryStr = localStorage.getItem('active_entry_str');
-        let lastEntryTimestamp = localStorage.getItem('active_entry_timestamp');
+function draw(){
+  ctx.clearRect(0,0,600,600);
+  [280,180,60].forEach(r=>ring(300,300,r,'#3a5a8a'));
+  const s=sats[$('sel').value], l=me&&s&&look(s);
+  let off=999;
+  if(l){
+    let text=s.name+': azymut '+Math.round((l.az/D+360)%360)+'°, wysokość '+Math.round(l.el/D)+'°, odległość '+Math.round(l.km)+' km.';
+    const later=look(s,2);
+    if(later) text+=later.el>l.el?' Wznosi się.':' Opada.';
+    if(ori){
+      const {a,b,g}=ori, c=Math.cos, n=Math.sin;
+      const t=[c(l.el)*n(l.az), c(l.el)*c(l.az), n(l.el)];
+      const right=[c(a)*c(g)-n(a)*n(b)*n(g), n(a)*c(g)+c(a)*n(b)*n(g), -c(b)*n(g)];
+      const top=[-n(a)*c(b), c(a)*c(b), n(b)];
+      const back=[-(c(a)*n(g)+n(a)*n(b)*c(g)), -(n(a)*n(g)-c(a)*n(b)*c(g)), -c(b)*c(g)];
+      const dot=v=>v[0]*t[0]+v[1]*t[1]+v[2]*t[2];
+      off=Math.acos(Math.max(-1,Math.min(1,dot(back))))/D;
+      const ang=Math.atan2(dot(top),dot(right)), r=Math.min(off*4,280);
+      ring(300+r*c(ang),300-r*n(ang),18,off<12?'#ffc857':'#e8f1ff',true);
+      text+=' Do celu: '+Math.round(off)+'°.';
+    } else text+=' Czekam na kompas.';
+    $('info').textContent=text;
+  }
+  if(off<12){ if(Date.now()-lockedAt>8000 && navigator.vibrate) navigator.vibrate([80,60,80]); lockedAt=Date.now(); }
+  const linked=test||Date.now()-lockedAt<8000||client;
+  $('radio').style.display=linked?'block':'none';
+  requestAnimationFrame(draw);
+}
 
-        let totalSeconds = parseInt(localStorage.getItem('total_seconds')) || 0;
+function say(who,what){
+  const p=document.createElement('p');
+  p.textContent=who+': '+what;
+  $('log').append(p);
+  $('log').scrollTop=1e6;
+}
+let client=null, topic='';
+$('join').onclick=()=>{
+  const code=$('room').value.trim().replace(/[#+\/]/g,'');
+  if(code.length<6){$('state').textContent='Kod musi mieć co najmniej 6 znaków.';return}
+  if(client) client.end(true);
+  topic='namiar-satelita/'+code;
+  $('state').textContent='Łączę...';
+  client=mqtt.connect('wss://broker.hivemq.com:8884/mqtt');
+  client.on('connect',()=>client.subscribe(topic,err=>{
+    $('state').textContent=err?'Nie udało się dołączyć do kanału.':'Połączono. Kolega musi wpisać ten sam kod.';
+    if(!err) client.publish(topic,JSON.stringify({who:nick(),what:'dołącza do kanału',from:client.options.clientId}));
+  }));
+  client.on('message',(t,data)=>{
+    try{
+      const m=JSON.parse(data);
+      if(m.from===client.options.clientId) return;
+      say(String(m.who).slice(0,20),String(m.what).slice(0,300));
+      if(navigator.vibrate) navigator.vibrate(100);
+    }catch(e){}
+  });
+  client.on('offline',()=>$('state').textContent='Brak połączenia, próbuję ponownie...');
+};
+const nick=()=>$('nick').value.trim()||'Anonim';
+$('send').onclick=()=>{
+  const m=$('msg').value.trim();
+  if(!m) return;
+  if(!client||!client.connected){$('state').textContent='Najpierw połącz się z kanałem.';return}
+  client.publish(topic,JSON.stringify({who:nick(),what:m,from:client.options.clientId}));
+  say('Ty',m); $('msg').value='';
+};
+$('msg').onkeydown=e=>{if(e.key==='Enter')$('send').click()};
+$('test').onclick=()=>{test=!test;$('test').textContent=test?'Wyłącz tryb testowy':'Tryb testowy: udawaj, że trafiłem'};
 
-        if (lastEntryTimestamp) {
-            // Skoro istniał zapisany początek starej sesji, to znaczy że użytkownik właśnie "weszedł ponownie"
-            // Wyliczamy kiedy wyszedł (teraz) i jak długo trwała tamta wizyta
-            let prevStart = parseInt(lastEntryTimestamp);
-            let duration = nowSec - prevStart;
-            if (duration < 0) duration = 0;
-
-            let prevExitStr = nowTimeString;
-
-            // Zapisujemy dane o ostatniej zakończonej wizycie do localStorage, żeby były widoczne
-            localStorage.setItem('last_entry_str', lastEntryStr);
-            localStorage.setItem('last_exit_str', prevExitStr);
-            localStorage.setItem('last_duration', duration);
-
-            // Dodajemy czas tamtej wizyty do łącznego czasu
-            totalSeconds += duration;
-            localStorage.setItem('total_seconds', totalSeconds);
-        }
-
-        // Wyświetlenie danych o ostatniej wizycie na ekranie
-        if (localStorage.getItem('last_entry_str')) {
-            document.getElementById('last-entry').textContent = localStorage.getItem('last_entry_str');
-            document.getElementById('last-exit').textContent = localStorage.getItem('last_exit_str');
-            let lastDurSec = parseInt(localStorage.getItem('last_duration')) || 0;
-            document.getElementById('last-duration').textContent = formatHMS(lastDurSec);
-        }
-
-        // Ustawienie nowej, bieżącej wizyty
-        localStorage.setItem('active_entry_timestamp', nowSec);
-        localStorage.setItem('active_entry_str', nowTimeString);
-        document.getElementById('current-entry-time').textContent = nowTimeString;
-        document.getElementById('total-time').textContent = formatHMS(totalSeconds);
-
-        // Licznik na żywo dla aktualnej sesji
-        setInterval(() => {
-            const currentSec = Math.floor(Date.now() / 1000);
-            const sessionDuration = currentSec - nowSec;
-
-            document.getElementById('current-session-duration').textContent = formatHMS(sessionDuration);
-            document.getElementById('total-time').textContent = formatHMS(totalSeconds + sessionDuration);
-        }, 1000);
-    </script>
-
+load(); setInterval(list,30000); draw();
+</script>
 </body>
 </html>

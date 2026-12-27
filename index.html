@@ -1,174 +1,91 @@
-<!DOCTYPE html>
-<html lang="pl">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Namiar na satelitę</title>
-<script src="https://cdn.jsdelivr.net/npm/satellite.js@5.0.0/dist/satellite.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<!doctype html>
+<html lang="pl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ile karpi ma rakieta?</title>
+<meta name="claude:search" content="Porównywarka wysokości rakiet od Starhoppera do Starshipa. Wybierasz obiekt, np. karpia lub człowieka, i widzisz na rysunku, ile takich obiektów mierzy rakieta.">
 <style>
-:root{--bg:#07152b;--line:#3a5a8a;--txt:#e8f1ff;--dim:#93abd0;--hit:#ffc857}
+:root{--bg:#f2f6fc;--ink:#14213d;--card:#fff;--sky:linear-gradient(#8ec5f5,#e3f2ff);--acc:#e4572e;--gr:#4d7c4a;box-sizing:border-box;color-scheme:light;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#080d1c;--ink:#eef3ff;--card:#141d36;--sky:linear-gradient(#050a1c,#28457a);--acc:#ffb03a;--gr:#263b35;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#080d1c;--ink:#eef3ff;--card:#141d36;--sky:linear-gradient(#050a1c,#28457a);--acc:#ffb03a;--gr:#263b35;color-scheme:dark}
 *{box-sizing:border-box}
-body{margin:0 auto;max-width:480px;padding:16px;background:var(--bg);color:var(--txt);font:16px/1.5 system-ui,sans-serif}
-h1{font-size:1.5rem;margin:0 0 8px}
-button,select,input{font:inherit;padding:12px;border-radius:8px;border:1px solid var(--line);background:#102444;color:var(--txt);width:100%;margin:4px 0}
-button{cursor:pointer}
-canvas{display:block;width:100%;aspect-ratio:1;margin:8px 0}
-#info{color:var(--dim);min-height:3em}
-#radio{display:none;border-top:2px solid var(--hit);padding-top:8px}
-#log{max-height:200px;overflow:auto}
-#log p{margin:4px 0}
-</style>
-</head>
-<body>
-<h1>Namiar na satelitę</h1>
-<button id="start">Włącz czujniki i lokalizację</button>
-<select id="sel" aria-label="Satelita"></select>
-<canvas id="c" width="600" height="600" aria-label="Celownik"></canvas>
-<div id="info">Naciśnij przycisk, potem wyceluj tył telefonu w niebo.</div>
-<button id="test">Tryb testowy: udawaj, że trafiłem</button>
-<section id="radio">
-  <strong>Łącze „przez satelitę”</strong>
-  <input id="nick" placeholder="Twój pseudonim" maxlength="20">
-  <input id="room" placeholder="Tajny kod kanału (taki sam u kolegi)" maxlength="60">
-  <button id="join">Połącz</button>
-  <div id="state">Niepołączono.</div>
-  <div id="log" aria-live="polite"></div>
-  <input id="msg" placeholder="Napisz do kolegi">
-  <button id="send">Wyślij</button>
-</section>
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans-serif;text-align:center}
+main{max-width:560px;margin:auto;padding:16px}
+h1{font-size:clamp(1.5rem,7vw,2.2rem);margin:4px 0 14px;text-wrap:balance}
+button{font:inherit;color:inherit;background:var(--card);border:2px solid transparent;border-radius:99px;padding:7px 13px;cursor:pointer}
+button[aria-pressed=true]{border-color:var(--acc);font-weight:700}
+button:disabled{opacity:.3;cursor:default}
+#objs{display:flex;flex-wrap:wrap;gap:6px;justify-content:center}
+.stage{margin:16px 0;border-radius:24px;overflow:hidden;background:var(--sky)}
+.stage>svg{display:block;width:100%}
+.res{font-size:3rem;font-weight:800;color:var(--acc);line-height:1.1}
+.nav{display:flex;justify-content:space-between;align-items:center;gap:8px}
+h2{margin:0;font-size:1.4rem}
+small{display:block;opacity:.75}
+.cl{animation:dr 9s ease-in-out infinite alternate;translate:0}
+@keyframes dr{to{translate:18px 0}}
+@media(prefers-reduced-motion:reduce){.cl{animation:none}}
+.stage{box-shadow:0 10px 30px #0005;border:3px solid #ffffff40}
+h1{color:var(--acc)}
+</style></head><body><main>
+<h1 id="title"></h1>
+<div id="objs"></div>
+<div class="stage"><svg id="s" viewBox="0 0 360 580" role="img"></svg></div>
+<div class="nav"><button id="prev" aria-label="Mniejsza rakieta">◀</button><div><h2 id="name"></h2><small id="info"></small></div><button id="next" aria-label="Większa rakieta">▶</button></div>
+<p class="res" id="c"></p><p id="t"></p>
+</main>
 <script>
-const $=id=>document.getElementById(id), D=Math.PI/180;
-let sats=[], me=null, ori=null, test=false, lockedAt=0;
-
-async function load(){
-  let data, saved;
-  try{saved=JSON.parse(localStorage.getItem('sats'))}catch(e){}
-  if(saved && Date.now()-saved.t<7200000) data=saved.d;
-  else try{
-    const r=await fetch('https://celestrak.org/NORAD/elements/gp.php?GROUP=visual&FORMAT=json');
-    if(!r.ok) throw 0;
-    data=await r.json();
-    try{localStorage.setItem('sats',JSON.stringify({t:Date.now(),d:data}))}catch(e){}
-  }catch(e){data=saved&&saved.d}
-  if(!data){$('info').textContent='Nie udało się pobrać satelitów. Spróbuj później.';return}
-  sats=data.map(o=>({name:o.OBJECT_NAME,rec:satellite.json2satrec(o)}));
-  list();
-}
-
-function look(s,min=0){
-  const now=new Date(Date.now()+min*60000), pv=satellite.propagate(s.rec,now);
-  if(!pv||!pv.position) return null;
-  const ecf=satellite.eciToEcf(pv.position,satellite.gstime(now));
-  const a=satellite.ecfToLookAngles(me,ecf);
-  return {az:a.azimuth,el:a.elevation,km:a.rangeSat};
-}
-
-// lista tylko tych, które są teraz nad horyzontem, od najwyższego
-function list(){
-  if(!sats.length) return;
-  const old=$('sel').value;
-  const up=sats.map((s,i)=>({i,s,l:me&&look(s)})).filter(x=>!me||(x.l&&x.l.el>10*D));
-  if(me) up.sort((a,b)=>b.l.el-a.l.el);
-  $('sel').innerHTML='';
-  up.forEach(x=>$('sel').add(new Option(x.s.name+(x.l?' ('+Math.round(x.l.el/D)+'° nad horyzontem)':''),x.i)));
-  if(up.some(x=>x.i==old)) $('sel').value=old;
-}
-
-function onOri(e){
-  if(e.alpha==null) return;
-  let alpha=e.alpha;
-  if(e.webkitCompassHeading!=null) alpha=360-e.webkitCompassHeading;
-  else if(!e.absolute) return;
-  ori={a:alpha*D,b:e.beta*D,g:e.gamma*D};
-}
-
-$('start').onclick=async()=>{
-  try{
-    if(window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission)
-      await DeviceOrientationEvent.requestPermission();
-  }catch(e){}
-  addEventListener('deviceorientationabsolute',onOri);
-  addEventListener('deviceorientation',onOri);
-  navigator.geolocation.getCurrentPosition(p=>{
-    me={latitude:p.coords.latitude*D,longitude:p.coords.longitude*D,height:(p.coords.altitude||0)/1000};
-    list();
-    $('start').textContent='Lokalizacja włączona';
-  },()=>$('info').textContent='Brak lokalizacji. Zezwól na nią w ustawieniach przeglądarki.');
-};
-
-const ctx=$('c').getContext('2d');
-function ring(x,y,r,col,fill){ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.lineWidth=3;ctx.strokeStyle=ctx.fillStyle=col;fill?ctx.fill():ctx.stroke()}
-
+const R=[["Starhopper",18,9,"prototyp SpaceX","#b8c0c8"],["Electron",18,1.2,"Rocket Lab","#30343c"],["Vega-C",35,3.4,"Europa","#f4f4f4"],["Ariane 6",62,5.4,"Europa, wersja A64","#f4f4f4"],["Falcon 9",70,3.7,"SpaceX","#f4f4f4"],["SLS",98,8.4,"NASA, Block 1","#d9772b"],["Starship",124,9,"SpaceX, V3 z Super Heavy","#b8c0c8"]];
+// ikona, nazwa, tytuł (dopełniacz), wysokość m
+const O=[["🧍","Człowiek","ludzi",1.75],["🐟","Karp","karpi",0.6],["🗽","Statua Wolności","Statui Wolności",46],["😎","Marcel, twórca gry","Marcelów",1.61],["🏛️","Pałac Kultury","Pałaców Kultury",237],["🦒","Żyrafa","żyraf",5.5],["🐘","Słoń","słoni",3.2],["🚌","Autobus","autobusów",3],["🧑‍🚀","Łukasz z Lecimy (przyjęte 180 cm)","Łukaszów",1.8]];
+let r=0,o=1;
+const $=id=>document.getElementById(id);
+const person=(shirt,cap)=>`<g stroke="#222" stroke-width="2"><path d="M40 62h9v36h-11zM51 62h9l2 36h-11z" fill="#33507a"/><path d="M36 30q14-8 28 0l8 30-8 3-6-20v22H42V43l-6 20-8-3Z" fill="${shirt}"/><circle cx="50" cy="15" r="13" fill="#f2c29b"/><path d="M37 13q2-13 13-12t13 12q-13-6-26 0Z" fill="${cap}"/></g><path d="M45 17h1M54 17h1M45 22q5 4 10 0" stroke="#222" stroke-width="2" fill="none"/>`;
+const ART={8:person("#6a3fc4","#222"),0:person("#3a9d6e","#5a3b22"),3:person("#e4572e","#2457c5"),
+1:`<g stroke="#5c4310" stroke-width="2"><path d="M50 78L30 99h40ZM30 35L14 55l18 8ZM70 40l16 18-18 6Z" fill="#c9702c"/><path d="M50 2C80 20 76 60 50 82C24 60 20 20 50 2Z" fill="#d9a73f"/><path d="M36 38q14 10 28 0M34 50q16 11 32 0M38 62q12 9 24 0" fill="none" opacity=".6"/><circle cx="42" cy="18" r="5" fill="#fff"/><circle cx="42" cy="18" r="2" fill="#000"/></g>`};
+// jeden obiekt w kwadracie; frac < 1 rysuje tylko dolną część
+const icon=(x,y,size,frac=1)=>`<svg x="${x}" y="${y+size*(1-frac)}" width="${size}" height="${size*frac}" viewBox="0 ${100*(1-frac)} 100 ${100*frac}">${ART[o]||`<text x="50" y="85" font-size="90" text-anchor="middle">${O[o][0]}</text>`}</svg>`;
+const f=x=>x.toLocaleString("pl-PL",{maximumFractionDigits:x<1?2:1});
+const rect=(x,y,w,h,c,rx=0)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="${c}" stroke="#556" stroke-width=".7"/>`;
+const path=(d,c)=>`<path d="${d}" fill="${c}" stroke="#556" stroke-width=".7"/>`;
+function rocket(i,x,H,s){
+const [,,d,,col]=R[i],w=Math.max(7,d*s),l=x-w/2,top=540-H,n=Math.min(w*(i?1.6:.6),H*.25);
+let g=path(`M${l} ${top+n}Q${l} ${top} ${x} ${top}Q${l+w} ${top} ${l+w} ${top+n}Z`,i==5?"#f4f4f4":col)+rect(l,top+n,w,H-n-3,col)+rect(x-w*.3,397,w*.6,3,"#333");
+if(i==0)g+=path(`M${l} ${540-H*.35}L${l-w*.3} 540H${l}ZM${l+w} ${540-H*.35}L${l+w*1.3} 540H${l+w}Z`,"#7d858f");
+if(i==3||i==5){const b=w*(i==3?.55:.42),bh=H*(i==3?.35:.55);for(const bx of[l-b,l+w])g+=rect(bx,540-bh,b,bh,"#f4f4f4")+path(`M${bx} ${540-bh}l${b/2} ${-b*1.5}l${b/2} ${b*1.5}Z`,i==3?"#ccd":"#f4f4f4")}
+if(i==4)g+=rect(l,540-H*.67,w,H*.08,"#222")+path(`M${l} ${540-H*.08}l${-w*.5} ${H*.08}H${l}ZM${l+w} ${540-H*.08}l${w*.5} ${H*.08}H${l+w}Z`,"#333");
+if(i==6)g+=rect(l,540-H*.58,w,H*.025,"#333")+path(`M${l} ${top+H*.07}l${-w*.4} ${H*.07}v${H*.04}h${w*.4}ZM${l+w} ${top+H*.07}l${w*.4} ${H*.07}v${H*.04}h${-w*.4}ZM${l} ${540-H*.55}l${-w*.4} ${H*.04}v${H*.03}h${w*.4}ZM${l+w} ${540-H*.55}l${w*.4} ${H*.04}v${H*.03}h${-w*.4}Z`,"#5a626c");
+for(const k of[-.22,.04])g+=`<path d="M${x+w*k} 538h${w*.18}l${w*.04} 6h${-w*.26}Z" fill="#444"/>`;
+if(i>1&&i<6)g+=`<path d="M${l} ${top+H*.22}h${w}M${l} ${top+H*.25}h${w}" stroke="#667" stroke-width="1"/>`;
+return g}
+let cur=0,anim=0;
+function scene(s){
+const [n,h,d]=R[r],c=h/O[o][3],u=O[o][3]*s,H=h*s,G=540;
+let g=`<defs><linearGradient id="sh"><stop offset="0" stop-color="#000" stop-opacity=".25"/><stop offset=".3" stop-color="#fff" stop-opacity=".45"/><stop offset=".55" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".5"/></linearGradient><radialGradient id="gl"><stop offset="0" stop-color="#fff6cf"/><stop offset="1" stop-color="#fff6cf" stop-opacity="0"/></radialGradient></defs><circle cx="42" cy="48" r="42" fill="url(#gl)"/><circle cx="42" cy="48" r="15" fill="#fff3c4"/>`;
+for(let k=0;k<70;k++)g+=`<circle cx="${k*97%360}" cy="${k*71%420}" r="${k%3*.5+.4}" fill="#fff" opacity=".7"/>`;
+g+=`<path d="M0 540V515Q60 490 130 520T260 510T360 505V540Z" style="fill:var(--gr)" opacity=".55"/><rect y="540" width="360" height="40" style="fill:var(--gr)"/><rect x="30" y="540" width="180" height="9" rx="3" fill="#8a8f98"/>`;
+for(const [x,y,k] of [[70,170,1],[215,95,.7],[150,330,.55]])g+=`<g class="cl" fill="#fff" opacity=".4" transform="translate(${x} ${y}) scale(${k})"><ellipse rx="46" ry="14"/><circle cx="-14" cy="-10" r="17"/><circle cx="14" cy="-6" r="13"/></g>`;
+const th=Math.min(H*.92,480),tx=Math.max(8,120-Math.max(7,d*s)*.85-30);
+if(r){g+=`<g stroke="#c2452d" stroke-width="2" fill="none"><path d="M${tx} 540v${-th}M${tx+18} 540v${-th}`;
+for(let y=540;y-18>540-th;y-=18)g+=`M${tx} ${y}l18 -18h-18`;
+g+=`M${tx+18} ${540-th*.8}H${120-Math.max(7,d*s)/2}"/></g><circle cx="${tx+9}" cy="${540-th-5}" r="4" fill="#ff3b30"/>`}
+const body=rocket(r,120,H,s);
+g+=body+body.replace(/fill="(?!none)[^"]*"/g,'fill="url(#sh)"');
+g+=`<path d="M14 ${G-H}H348" stroke="var(--ink)" stroke-dasharray="5 5" opacity=".6"/><text x="346" y="${G-H-7}" text-anchor="end" style="fill:var(--ink)" font-size="16" font-weight="700">${h} m</text>`;
+for(let k=0;k<Math.ceil(c-.001);k++)g+=icon(285-u/2,G-(k+1)*u,u,c<1?1:Math.min(1,c-k));
+$("s").innerHTML=g}
 function draw(){
-  ctx.clearRect(0,0,600,600);
-  [280,180,60].forEach(r=>ring(300,300,r,'#3a5a8a'));
-  const s=sats[$('sel').value], l=me&&s&&look(s);
-  let off=999;
-  if(l){
-    let text=s.name+': azymut '+Math.round((l.az/D+360)%360)+'°, wysokość '+Math.round(l.el/D)+'°, odległość '+Math.round(l.km)+' km.';
-    const later=look(s,2);
-    if(later) text+=later.el>l.el?' Wznosi się.':' Opada.';
-    if(ori){
-      const {a,b,g}=ori, c=Math.cos, n=Math.sin;
-      const t=[c(l.el)*n(l.az), c(l.el)*c(l.az), n(l.el)];
-      const right=[c(a)*c(g)-n(a)*n(b)*n(g), n(a)*c(g)+c(a)*n(b)*n(g), -c(b)*n(g)];
-      const top=[-n(a)*c(b), c(a)*c(b), n(b)];
-      const back=[-(c(a)*n(g)+n(a)*n(b)*c(g)), -(n(a)*n(g)-c(a)*n(b)*c(g)), -c(b)*c(g)];
-      const dot=v=>v[0]*t[0]+v[1]*t[1]+v[2]*t[2];
-      off=Math.acos(Math.max(-1,Math.min(1,dot(back))))/D;
-      const ang=Math.atan2(dot(top),dot(right)), r=Math.min(off*4,280);
-      ring(300+r*c(ang),300-r*n(ang),18,off<12?'#ffc857':'#e8f1ff',true);
-      text+=' Do celu: '+Math.round(off)+'°.';
-    } else text+=' Czekam na kompas.';
-    $('info').textContent=text;
-  }
-  if(off<12){ if(Date.now()-lockedAt>8000 && navigator.vibrate) navigator.vibrate([80,60,80]); lockedAt=Date.now(); }
-  const linked=test||Date.now()-lockedAt<8000||client;
-  $('radio').style.display=linked?'block':'none';
-  requestAnimationFrame(draw);
-}
-
-function say(who,what){
-  const p=document.createElement('p');
-  p.textContent=who+': '+what;
-  $('log').append(p);
-  $('log').scrollTop=1e6;
-}
-let client=null, topic='';
-$('join').onclick=()=>{
-  const code=$('room').value.trim().replace(/[#+\/]/g,'');
-  if(code.length<6){$('state').textContent='Kod musi mieć co najmniej 6 znaków.';return}
-  if(client) client.end(true);
-  topic='namiar-satelita/'+code;
-  $('state').textContent='Łączę...';
-  client=mqtt.connect('wss://broker.hivemq.com:8884/mqtt');
-  client.on('connect',()=>client.subscribe(topic,err=>{
-    $('state').textContent=err?'Nie udało się dołączyć do kanału.':'Połączono. Kolega musi wpisać ten sam kod.';
-    if(!err) client.publish(topic,JSON.stringify({who:nick(),what:'dołącza do kanału',from:client.options.clientId}));
-  }));
-  client.on('message',(t,data)=>{
-    try{
-      const m=JSON.parse(data);
-      if(m.from===client.options.clientId) return;
-      say(String(m.who).slice(0,20),String(m.what).slice(0,300));
-      if(navigator.vibrate) navigator.vibrate(100);
-    }catch(e){}
-  });
-  client.on('offline',()=>$('state').textContent='Brak połączenia, próbuję ponownie...');
-};
-const nick=()=>$('nick').value.trim()||'Anonim';
-$('send').onclick=()=>{
-  const m=$('msg').value.trim();
-  if(!m) return;
-  if(!client||!client.connected){$('state').textContent='Najpierw połącz się z kanałem.';return}
-  client.publish(topic,JSON.stringify({who:nick(),what:m,from:client.options.clientId}));
-  say('Ty',m); $('msg').value='';
-};
-$('msg').onkeydown=e=>{if(e.key==='Enter')$('send').click()};
-$('test').onclick=()=>{test=!test;$('test').textContent=test?'Wyłącz tryb testowy':'Tryb testowy: udawaj, że trafiłem'};
-
-load(); setInterval(list,30000); draw();
-</script>
-</body>
-</html>
+const [n,h,d,info]=R[r],[,on,pl,oh]=O[o],c=h/oh;
+const to=Math.min(490/Math.max(h,oh),200/(d*1.7),c<1?140/oh:1e9),from=cur||to,t0=performance.now();
+cancelAnimationFrame(anim);
+const step=now=>{const p=Math.max(0,Math.min(1,(now-t0)/900)),e=p*p*(3-2*p);cur=from*Math.pow(to/from,e);scene(cur);if(p<1)anim=requestAnimationFrame(step)};
+step(t0);
+$("s").setAttribute("aria-label",`${n}: ${h} m, obok: ${on}`);
+$("title").textContent=document.title=`Ile ${pl} ma rakieta?`;
+$("name").textContent=n;$("info").textContent=info;
+$("c").textContent=f(c)+" ×";$("t").textContent=`${on} (${f(oh)} m) w wysokości rakiety ${n} (${h} m)`;
+$("prev").disabled=r==0;$("next").disabled=r==R.length-1;
+[...$("objs").children].forEach((b,i)=>b.setAttribute("aria-pressed",i==o))}
+O.forEach((x,i)=>{const b=document.createElement("button");b.textContent=x[0]+" "+x[1];b.onclick=()=>{o=i;draw()};$("objs").append(b)});
+$("prev").onclick=()=>{r--;draw()};$("next").onclick=()=>{r++;draw()};
+draw();
+</script></body></html>
